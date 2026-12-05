@@ -10,6 +10,9 @@
 #
 set -eu
 
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
 HELPER_SRC="$1"
 KEXT_PATH="$2"
 
@@ -38,6 +41,9 @@ chown -R root:wheel "$KEXT_PATH"
 # Replace any previous instance of the daemon
 launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
 rm -f "$SOCK"
+touch "$LOG"
+chown root:wheel "$LOG"
+chmod 0644 "$LOG"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +73,6 @@ EOF
 chown root:wheel "$PLIST"
 chmod 0644 "$PLIST"
 
-launchctl bootstrap system "$PLIST"
+launchctl bootstrap system "$PLIST" 2>>"$LOG" || launchctl load -w "$PLIST" 2>>"$LOG"
 
 echo "helper installed"

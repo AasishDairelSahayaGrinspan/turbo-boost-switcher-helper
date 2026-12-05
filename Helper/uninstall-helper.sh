@@ -7,6 +7,9 @@
 #
 set -eu
 
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
 LABEL="com.github.tbswitcher.helper"
 
 launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
