@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -37,7 +38,7 @@
 #define HELPER_VERSION "1.0"
 #define KEXT_IDENTIFIER "com.rugarciap.DisableTurboBoost"
 #define MAX_REQUEST 64
-#define MAX_OUTPUT 4096
+#define MAX_OUTPUT 65536
 
 static const char *g_kext_path = NULL;
 static const char *g_socket_path = NULL;
@@ -229,28 +230,57 @@ static int parse_frequency(const char *text, double *ghz) {
     const char *p = strstr(text, "System Average");
     if (!p) return 0;
 
-    struct { const char *unit; double divisor; } units[] = {
-        {"MHz", 1000.0},
-        {"GHz", 1.0},
-    };
+    /*
+     * powermetrics prints, for example:
+     *   System Average frequency as fraction of nominal: 99.43% (2585.21 Mhz)
+     * The value inside the parentheses is what we want.
+     */
+    const char *open = strchr(p, '(');
+    if (open) {
+        const char *number = open + 1;
+        while (*number == ' ') number++;
 
-    for (size_t u = 0; u < sizeof(units) / sizeof(units[0]); u++) {
-        const char *hit = strstr(p, units[u].unit);
-        if (!hit) continue;
+        char *end = NULL;
+        double value = strtod(number, &end);
+        if (end != number && value > 0) {
+            const char *unit = end;
+            while (*unit == ' ') unit++;
+            if (strncasecmp(unit, "ghz", 3) == 0) {
+                *ghz = value;
+            } else {
+                *ghz = value / 1000.0;   /* Mhz -> GHz */
+            }
+            return 1;
+        }
+    }
 
+    /* Fallback: the first "<number> Mhz/Ghz" after "System Average". */
+    const char *mhz = strcasestr(p, "mhz");
+    const char *ghz_hit = strcasestr(p, "ghz");
+    const char *hit = NULL;
+    double divisor = 1000.0;
+
+    if (mhz && (!ghz_hit || mhz < ghz_hit)) {
+        hit = mhz;
+    } else if (ghz_hit) {
+        hit = ghz_hit;
+        divisor = 1.0;
+    }
+
+    if (hit) {
         const char *q = hit;
         while (q > p && (isdigit((unsigned char)q[-1]) || q[-1] == '.')) q--;
 
         char number[32];
         size_t n = (size_t)(hit - q);
-        if (n == 0 || n >= sizeof(number)) continue;
-        memcpy(number, q, n);
-        number[n] = '\0';
-
-        double value = atof(number);
-        if (value > 0) {
-            *ghz = value / units[u].divisor;
-            return 1;
+        if (n > 0 && n < sizeof(number)) {
+            memcpy(number, q, n);
+            number[n] = '\0';
+            double value = atof(number);
+            if (value > 0) {
+                *ghz = value / divisor;
+                return 1;
+            }
         }
     }
     return 0;
