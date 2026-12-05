@@ -17,14 +17,12 @@
 // Check for updates
 - (void) checkUpdatesWithDelegate:(id <CheckUpdatesHelperDelegate>) _delegate {
     
-    // Save the delegate
+    // Fork note: the upstream free build must not be offered here. Installing
+    // it would replace this build and take the privileged helper away, which
+    // would bring the password prompts straight back. Updates for this fork
+    // are published as releases in its own repository.
     delegate = _delegate;
-    
-    // Download the version descriptor
-    NSURL *url = [NSURL URLWithString:@"https://api.rugarciap.com/tbs_version_free"];
-    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringCacheData timeoutInterval:10];
-    NSURLConnection *connection = [[NSURLConnection alloc] initWithRequest:request delegate:self startImmediately:YES];
-    
+    [delegate updateNotAvailable];
 }
 
 

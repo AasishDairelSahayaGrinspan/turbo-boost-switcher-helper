@@ -62,6 +62,9 @@
 // Get the module path depending on arch
 + (NSString *) getModulePath:(BOOL) is32bits;
 
+// Path of the kext matching the current architecture
++ (NSString *) modulePath;
+
 // 2.12.0 - Read CPU Frequency with auth ref
 + (float) readCurrentCpuFreqWithAuthRef:(AuthorizationRef) authRef;
 

@@ -1231,26 +1231,22 @@ OSStatus hotKeyPressedEvent(EventHandlerCallRef theHandlerRef, EventRef theEvent
 }
 
 // 2.12.0 - Refresh auth ref
+//
+// Fork note: this used to call AuthorizationCopyRights() with
+// kAuthorizationFlagInteractionAllowed, i.e. it asked for the admin password
+// up front - that is why the free build popped the dialog at every login and
+// after every wake up. Now only the (unprivileged) reference is created. The
+// privileged helper does the real work, and the old authorization path (used
+// only if the helper is unavailable) lets AuthorizationExecuteWithPrivileges
+// ask for the right by itself.
 - (void) refreshAuthRef {
     
     if (authorizationRef == NULL) {
         
-        OSStatus status = AuthorizationCreate(NULL,
-                                              kAuthorizationEmptyEnvironment,
-                                              kAuthorizationFlagDefaults,
-                                              &authorizationRef);
-        
-        AuthorizationItem right = {kAuthorizationRightExecute, 0, NULL, 0};
-        AuthorizationRights rights = {1, &right};
-        AuthorizationFlags flags = kAuthorizationFlagDefaults |
-        kAuthorizationFlagInteractionAllowed |
-        kAuthorizationFlagPreAuthorize |
-        kAuthorizationFlagExtendRights;
-        
-        status = AuthorizationCopyRights(authorizationRef, &rights, NULL, flags, NULL);
-        if (status != errAuthorizationSuccess)
-            NSLog(@"Copy Rights Unsuccessful: %d", status);
-        
+        AuthorizationCreate(NULL,
+                            kAuthorizationEmptyEnvironment,
+                            kAuthorizationFlagDefaults,
+                            &authorizationRef);
     }
 }
 

@@ -23,10 +23,12 @@
  */
 
 #import "SystemCommands.h"
+#import "HelperClient.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 #include <IOKit/IOKitLib.h>
 #include <IOKit/Kext/Kextmanager.h>
@@ -502,22 +504,51 @@ int SMCGetFanSpeed(char *key)
 // Get the module path depending on arch
 + (NSString *) getModulePath:(BOOL) is32bits {
     
-    NSString *bundlePathValue = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
+    // Preferred: kexts shipped inside the app bundle (self contained build).
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSString *bundlePathValue = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"tbswitcher_resources"];
+    
+    if (![fileManager fileExistsAtPath:bundlePathValue]) {
+        // Classic layout: tbswitcher_resources next to the .app
+        bundlePathValue = [[[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"tbswitcher_resources"];
+    }
     
     // Load path depending on architecture
-    NSString *finalPath = [[bundlePathValue stringByAppendingPathComponent:@"tbswitcher_resources"] stringByAppendingPathComponent:@"DisableTurboBoost.64bits.kext"];
+    NSString *finalPath = [bundlePathValue stringByAppendingPathComponent:@"DisableTurboBoost.64bits.kext"];
     
     if (is32bits) {
-        finalPath = [[bundlePathValue stringByAppendingPathComponent:@"tbswitcher_resources"] stringByAppendingPathComponent:@"DisableTurboBoost.32bits.kext"];
+        finalPath = [bundlePathValue stringByAppendingPathComponent:@"DisableTurboBoost.32bits.kext"];
     }
     
     return finalPath;
+}
+
+// Path of the kext matching the current architecture
++ (NSString *) modulePath {
+    return [self getModulePath:[self is32bits]];
 }
 
 + (BOOL) loadModuleWithAuthRef:(AuthorizationRef) authRef {
     
     BOOL is32bits = [self is32bits];
     NSString *modulePath = [self getModulePath:is32bits];
+
+    // Fast path: the privileged helper does the work without any dialog.
+    if ([HelperClient isInstalledAndCurrentForKext:modulePath]) {
+        return [HelperClient loadModuleAtPath:modulePath];
+    }
+
+    // First run (or the app was moved): install the helper once. This is the
+    // single authorization prompt the app will ever show.
+    if ([HelperClient hasPayload]) {
+        if ([HelperClient installWithAuthRef:authRef kextPath:modulePath]) {
+            return [HelperClient loadModuleAtPath:modulePath];
+        }
+        // Cancelled or failed: do not ask a second time.
+        return NO;
+    }
+
+    // Plain build without the helper payload: keep the original behaviour.
     return [self loadModuleWithPath:modulePath andAuthRef:authRef];
 }
 
@@ -526,6 +557,18 @@ int SMCGetFanSpeed(char *key)
     
     BOOL is32bits = [self is32bits];
     NSString *modulePath = [self getModulePath:is32bits];
+
+    if ([HelperClient isInstalledAndCurrentForKext:modulePath]) {
+        return [HelperClient unloadModuleAtPath:modulePath];
+    }
+
+    if ([HelperClient hasPayload]) {
+        if ([HelperClient installWithAuthRef:authRef kextPath:modulePath]) {
+            return [HelperClient unloadModuleAtPath:modulePath];
+        }
+        return NO;
+    }
+
     return [self unloadModuleWithPath:modulePath andAuthRef:authRef];
 }
 
@@ -592,6 +635,13 @@ int SMCGetFanSpeed(char *key)
 // 2.12.0 - Reac CPU Frequency
 + (float) readCurrentCpuFreqWithAuthRef:(AuthorizationRef) authRef {
     
+    // Helper available: read the frequency without any dialog.
+    // NAN means "helper not there", -1/0 means "helper answered but no value".
+    float helperValue = [HelperClient cpuFrequency];
+    if (!isnan(helperValue)) {
+        return helperValue;
+    }
+
     // sudo powermetrics -n 1 -i 10 | grep "System Average"
     NSArray *args = [NSArray arrayWithObjects:@"-c", @"powermetrics -n 1 -i 10 |grep 'System Average'", nil];
     

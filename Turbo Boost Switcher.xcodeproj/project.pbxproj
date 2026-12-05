@@ -29,6 +29,7 @@
 		45719EC31E6F6C7600524084 /* tick.png in Resources */ = {isa = PBXBuildFile; fileRef = 45719EC11E6F6C7600524084 /* tick.png */; };
 		45719EC41E6F6C7600524084 /* cross.png in Resources */ = {isa = PBXBuildFile; fileRef = 45719EC21E6F6C7600524084 /* cross.png */; };
 		457FF242179C31EA0029AA66 /* StartupHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = 457FF241179C31EA0029AA66 /* StartupHelper.m */; };
+		A5C5AD7128E0CDE8306004D7 /* HelperClient.m in Sources */ = {isa = PBXBuildFile; fileRef = 0DA477FE917F1764AF8239AA /* HelperClient.m */; };
 		458BD10C27027354004CF8C5 /* HotKeysWindowController.xib in Resources */ = {isa = PBXBuildFile; fileRef = 458BD10A27027354004CF8C5 /* HotKeysWindowController.xib */; };
 		458BD10D27027354004CF8C5 /* HotKeysWindowController.m in Sources */ = {isa = PBXBuildFile; fileRef = 458BD10B27027354004CF8C5 /* HotKeysWindowController.m */; };
 		458EDAAE1799499D00940503 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 458EDAAD1799499D00940503 /* Cocoa.framework */; };
@@ -146,6 +147,8 @@
 		45FC71C9179ACD1800A16AEC /* DisableTurboBoost.32bits.kext */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.kernel-extension"; path = DisableTurboBoost.32bits.kext; sourceTree = "<group>"; };
 		45FC71CA179ACD1800A16AEC /* DisableTurboBoost.64bits.kext */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.kernel-extension"; path = DisableTurboBoost.64bits.kext; sourceTree = "<group>"; };
 		45FC71CD179ACD7000A16AEC /* SystemCommands.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SystemCommands.h; sourceTree = "<group>"; };
+		5C82B232E5FACFAB941C9AA1 /* HelperClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HelperClient.h; sourceTree = "<group>"; };
+		0DA477FE917F1764AF8239AA /* HelperClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HelperClient.m; sourceTree = "<group>"; };
 		45FC71CE179ACD7000A16AEC /* SystemCommands.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = SystemCommands.m; sourceTree = "<group>"; };
 		45FD696F253A6361000C3AD4 /* HelpWindowController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HelpWindowController.h; sourceTree = "<group>"; };
 		45FD6970253A6361000C3AD4 /* HelpWindowController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HelpWindowController.m; sourceTree = "<group>"; };
@@ -234,6 +237,8 @@
 				458EDAC01799499D00940503 /* AppDelegate.m */,
 				458EDAC21799499E00940503 /* MainMenu.xib */,
 				458EDAB41799499D00940503 /* Supporting Files */,
+				5C82B232E5FACFAB941C9AA1 /* HelperClient.h */,
+				0DA477FE917F1764AF8239AA /* HelperClient.m */,
 				45FC71CD179ACD7000A16AEC /* SystemCommands.h */,
 				45FC71CE179ACD7000A16AEC /* SystemCommands.m */,
 				45A51DAC179B4E0600EEF333 /* smc.h */,
@@ -429,6 +434,7 @@
 				45D32D4620A7AFB300EFB1F7 /* ChartView.m in Sources */,
 				458EDAC11799499D00940503 /* AppDelegate.m in Sources */,
 				45C5794D1D9B216500DAC1C9 /* CheckUpdatesHelper.m in Sources */,
+				A5C5AD7128E0CDE8306004D7 /* HelperClient.m in Sources */,
 				45FC71CF179ACD7000A16AEC /* SystemCommands.m in Sources */,
 				4516CCF7192C12B4008A29A3 /* CheckUpdatesWindowController.m in Sources */,
 				45FD6972253A6361000C3AD4 /* HelpWindowController.m in Sources */,
