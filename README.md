@@ -48,6 +48,31 @@ it at login and after some sleep/wake cycles, so the dialog comes back:
 Everything else (sensors, charts, hotkeys, status item, translations,
 "Open at Login", the Pro nag, the kexts themselves) is untouched.
 
+### 2.12.1 / helper 1.1 — "Turbo Boost won't turn back on" fix
+
+Intermittent failures to re-enable Turbo Boost were traced to the
+toggle path, not the kext (which loaded/unloaded reliably when driven
+directly): the helper served clients serially, so a slow `powermetrics`
+FREQ made the app's 2 s PING time out, the app then tried to reinstall
+the helper (password prompt) mid-toggle and silently gave up when that
+was cancelled; UNLOAD also required the on-disk kext file to validate
+and unloaded by path. Fixes:
+
+- Helper forks per client, so FREQ can never block PING/LOAD/UNLOAD.
+- LOAD/UNLOAD are idempotent and verified against actual kernel state
+  (`KextManagerCopyLoadedKextInfo`), with retries for transient
+  failures (e.g. right after wake).
+- UNLOAD uses `kextunload -b com.rugarciap.DisableTurboBoost` and does
+  not depend on the kext file existing at the pinned path.
+- The app only reinstalls the helper on a definite version/path
+  mismatch, always tries a responding helper first, resolves the kext
+  path canonically (`/Applications/tbswitcher_resources` on the
+  reference Mac) regardless of which app copy was launched, and reports
+  toggle failures instead of discarding them.
+- legacy authorization path returns real success/failure;
+  `SMC` connection is opened once; on MacBookPro16,1 (i7-9750H) CPU
+  temperature is the average of the per-core `TC1C..TC6C` sensors.
+
 ## Build
 
 Requires Xcode (tested with Xcode 26 on macOS 15.7.7, Intel).

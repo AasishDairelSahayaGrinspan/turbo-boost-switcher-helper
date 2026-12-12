@@ -34,8 +34,9 @@
 #include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/Kext/KextManager.h>
 
-#define HELPER_VERSION "1.0"
+#define HELPER_VERSION "1.1"
 #define KEXT_IDENTIFIER "com.rugarciap.DisableTurboBoost"
 #define MAX_REQUEST 64
 #define MAX_OUTPUT 65536
@@ -188,42 +189,100 @@ static int uid_is_allowed(uid_t uid) {
 
 /* ------------------------------------------------------------- operations */
 
-static int do_load(char *out, size_t out_size) {
-    char buf[MAX_OUTPUT] = {0};
+/* True when the DisableTurboBoost kext is currently loaded in the kernel.
+ * This - not a command's exit code - is the ground truth every operation
+ * below verifies against, so both LOAD and UNLOAD are idempotent. */
+static int kext_is_loaded(void) {
+    CFStringRef ids[] = {CFSTR(KEXT_IDENTIFIER)};
+    CFArrayRef id_array = CFArrayCreate(NULL, (const void **)ids, 1, NULL);
+    if (!id_array) return 0;
+    CFDictionaryRef loaded = KextManagerCopyLoadedKextInfo(id_array, NULL);
+    CFRelease(id_array);
+    long count = loaded ? (long)CFDictionaryGetCount(loaded) : 0;
+    if (loaded) CFRelease(loaded);
+    return count > 0;
+}
 
+#define MAX_ATTEMPTS 3
+#define RETRY_DELAY_US 300000
+
+static int do_load(char *out, size_t out_size) {
+    /* Idempotent: already loaded (e.g. toggled twice, or right after wake)
+     * is success, not an error. */
+    if (kext_is_loaded()) {
+        snprintf(out, out_size, "OK");
+        return 0;
+    }
+
+    char buf[MAX_OUTPUT] = {0};
     char *chown_argv[] = {"/usr/sbin/chown", "-R", "root:wheel",
                           (char *)g_kext_path, NULL};
     int status = run_command(chown_argv, buf, sizeof(buf));
     if (status != 0) {
         single_line(buf);
         snprintf(out, out_size, "ERR\t2\tchown failed: %s", buf);
+        log_line("LOAD chown failed: %s", buf);
         return -1;
     }
 
-    char *load_argv[] = {"/usr/bin/kextutil", "-v", (char *)g_kext_path, NULL};
-    status = run_command(load_argv, buf, sizeof(buf));
-    single_line(buf);
-    if (status != 0) {
-        snprintf(out, out_size, "ERR\t3\tkextutil failed: %s", buf);
-        return -1;
+    /* kextutil can transiently fail (kernel busy right after wake, kext
+     * still unloading, ...). Retry, and verify against kernel state. */
+    for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        memset(buf, 0, sizeof(buf));
+        char *load_argv[] = {"/usr/bin/kextutil", "-v", (char *)g_kext_path, NULL};
+        status = run_command(load_argv, buf, sizeof(buf));
+        if (kext_is_loaded()) {
+            snprintf(out, out_size, "OK");
+            log_line("kext loaded");
+            return 0;
+        }
+        if (attempt + 1 < MAX_ATTEMPTS) usleep(RETRY_DELAY_US);
     }
-    snprintf(out, out_size, "OK");
-    log_line("kext loaded");
-    return 0;
+    single_line(buf);
+    snprintf(out, out_size, "ERR\t3\tkextutil failed: %s", buf);
+    log_line("LOAD kextutil failed: %s", buf);
+    return -1;
 }
 
 static int do_unload(char *out, size_t out_size) {
-    char buf[MAX_OUTPUT] = {0};
-    char *argv[] = {"/sbin/kextunload", "-v", (char *)g_kext_path, NULL};
-    int status = run_command(argv, buf, sizeof(buf));
-    single_line(buf);
-    if (status != 0) {
-        snprintf(out, out_size, "ERR\t4\tkextunload failed: %s", buf);
-        return -1;
+    /* Idempotent: not loaded is success. This is the "turn Turbo Boost
+     * back on" path - it must work even if the kext file on disk was
+     * moved, replaced with the app, deleted or no longer validates, so
+     * it deliberately does NOT check the file on disk and unloads by
+     * bundle identifier instead of by path. */
+    if (!kext_is_loaded()) {
+        snprintf(out, out_size, "OK");
+        return 0;
     }
-    snprintf(out, out_size, "OK");
-    log_line("kext unloaded");
-    return 0;
+
+    char buf[MAX_OUTPUT] = {0};
+    for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        memset(buf, 0, sizeof(buf));
+        char *by_id_argv[] = {"/sbin/kextunload", "-v", "-b", KEXT_IDENTIFIER, NULL};
+        int status = run_command(by_id_argv, buf, sizeof(buf));
+        if (!kext_is_loaded()) {
+            snprintf(out, out_size, "OK");
+            log_line("kext unloaded");
+            return 0;
+        }
+        if (status != 0 && attempt == 0) {
+            /* Fall back to unload-by-path for very old OS behaviour. */
+            memset(buf, 0, sizeof(buf));
+            char *by_path_argv[] = {"/sbin/kextunload", "-v",
+                                    (char *)g_kext_path, NULL};
+            run_command(by_path_argv, buf, sizeof(buf));
+            if (!kext_is_loaded()) {
+                snprintf(out, out_size, "OK");
+                log_line("kext unloaded");
+                return 0;
+            }
+        }
+        if (attempt + 1 < MAX_ATTEMPTS) usleep(RETRY_DELAY_US);
+    }
+    single_line(buf);
+    snprintf(out, out_size, "ERR\t4\tkextunload failed: %s", buf);
+    log_line("UNLOAD kextunload failed: %s", buf);
+    return -1;
 }
 
 static int parse_frequency(const char *text, double *ghz) {
@@ -328,9 +387,10 @@ static void handle_client(int fd) {
         return;
     }
 
-    struct timeval timeout = {5, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    struct timeval recv_timeout = {5, 0};
+    struct timeval send_timeout = {30, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 
     char request[MAX_REQUEST + 1] = {0};
     size_t used = 0;
@@ -360,11 +420,10 @@ static void handle_client(int fd) {
             do_load(response, sizeof(response));
         }
     } else if (strcmp(request, "UNLOAD") == 0) {
-        if (!kext_is_valid(g_kext_path)) {
-            snprintf(response, sizeof(response), "ERR\t2\tkext not found or not valid");
-        } else {
-            do_unload(response, sizeof(response));
-        }
+        /* No on-disk validation here on purpose: re-enabling Turbo Boost
+         * (the common "it won't turn back on" failure) must work even if
+         * the kext file was moved/deleted/replaced with the app. */
+        do_unload(response, sizeof(response));
     } else if (strcmp(request, "FREQ") == 0) {
         do_freq(response, sizeof(response));
     } else {
@@ -430,6 +489,8 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
+    /* Reap forked per-client children automatically. */
+    signal(SIGCHLD, SIG_IGN);
 
     log_line("starting, kext=%s socket=%s", g_kext_path, g_socket_path);
     if (!kext_is_valid(g_kext_path)) {
@@ -446,7 +507,27 @@ int main(int argc, char **argv) {
             if (errno == EBADF || errno == EINVAL) break;
             continue;
         }
-        handle_client(client);
+        /* Fork per client. FREQ runs powermetrics for ~1s (several
+         * seconds under load); handling clients serially let one slow
+         * FREQ make PING time out in the app, which then spuriously
+         * tried to reinstall this daemon (password prompt) mid-toggle
+         * and silently gave up - Turbo Boost stayed off. */
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(g_listen_fd);
+            signal(SIGTERM, SIG_IGN);
+            signal(SIGINT, SIG_IGN);
+            signal(SIGCHLD, SIG_DFL);
+            handle_client(client);
+            _exit(0);
+        }
+        if (pid > 0) {
+            close(client);
+        } else {
+            /* fork failed: handle inline rather than dropping it. */
+            log_line("fork: %s", strerror(errno));
+            handle_client(client);
+        }
     }
 
     unlink(g_socket_path);

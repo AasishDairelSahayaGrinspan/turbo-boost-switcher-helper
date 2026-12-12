@@ -8,6 +8,7 @@
 #import "HelperClient.h"
 
 #import <Security/Security.h>
+#import <errno.h>
 #import <math.h>
 #import <sys/socket.h>
 #import <sys/un.h>
@@ -50,6 +51,7 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
 
         while (sent < total) {
             ssize_t n = write(fd, bytes + sent, total - sent);
+            if (n < 0 && errno == EINTR) continue;
             if (n <= 0) {
                 break;
             }
@@ -58,11 +60,16 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
 
         shutdown(fd, SHUT_WR);
 
+        /* Read until EOF: a single read() may return a partial response. */
+        NSMutableData *data = [NSMutableData data];
         char buffer[1024];
-        ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
-        if (n > 0) {
-            buffer[n] = '\0';
-            response = [NSString stringWithUTF8String:buffer];
+        ssize_t n;
+        while ((n = read(fd, buffer, sizeof(buffer))) > 0) {
+            [data appendBytes:buffer length:(NSUInteger)n];
+        }
+        if ([data length] > 0) {
+            response = [[NSString alloc] initWithData:data
+                                             encoding:NSUTF8StringEncoding];
             response = [response stringByTrimmingCharactersInSet:
                         [NSCharacterSet newlineCharacterSet]];
         }
@@ -73,11 +80,33 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
 }
 
 + (NSArray *) pingComponents {
-    NSString *response = [self sendRequest:@"PING" timeout:2.0];
-    if (![response hasPrefix:@"OK\t"]) {
+    /* A busy helper (e.g. powermetrics for a FREQ in flight) may be slow
+     * to answer once; retry before concluding it is not there. Treating a
+     * single slow PING as "not installed" used to trigger a reinstall
+     * (admin prompt) in the middle of a toggle, which then failed
+     * silently and left Turbo Boost in the previous state. */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        NSString *response = [self sendRequest:@"PING" timeout:3.0];
+        if ([response hasPrefix:@"OK\t"]) {
+            return [response componentsSeparatedByString:@"\t"];
+        }
+        if (attempt < 2) {
+            [NSThread sleepForTimeInterval:0.2];
+        }
+    }
+    return nil;
+}
+
++ (BOOL) isHelperResponding {
+    return [self pingComponents] != nil;
+}
+
++ (NSString *) installedKextPath {
+    NSArray *parts = [self pingComponents];
+    if ([parts count] != 3) {
         return nil;
     }
-    return [response componentsSeparatedByString:@"\t"];
+    return [parts objectAtIndex:2];
 }
 
 // MARK: - Installation
@@ -155,13 +184,21 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
         AuthorizationFree(localRef, kAuthorizationFlagDefaults);
     }
 
-    // launchd needs a moment to bring the daemon up.
-    for (int attempt = 0; attempt < 50; attempt++) {
-        if ([self isInstalledAndCurrentForKext:kextPath]) {
-            NSLog(@"HelperClient: helper installed and running");
-            return YES;
+    // launchd needs a moment to bring the daemon up. Poll with single
+    // short PINGs (not pingComponents, whose retries would make a dead
+    // helper block this loop for minutes).
+    for (int attempt = 0; attempt < 40; attempt++) {
+        NSString *response = [self sendRequest:@"PING" timeout:1.5];
+        if ([response hasPrefix:@"OK\t"]) {
+            NSArray *parts = [response componentsSeparatedByString:@"\t"];
+            if ([parts count] == 3
+                && [[parts objectAtIndex:1] isEqualToString:@TBS_HELPER_VERSION]
+                && [[parts objectAtIndex:2] isEqualToString:kextPath]) {
+                NSLog(@"HelperClient: helper installed and running");
+                return YES;
+            }
         }
-        [NSThread sleepForTimeInterval:0.1];
+        [NSThread sleepForTimeInterval:0.2];
     }
 
     NSLog(@"HelperClient: helper did not come up");
@@ -172,23 +209,34 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
 
 + (BOOL) loadModuleAtPath:(NSString *) kextPath {
 
-    NSString *response = [self sendRequest:@"LOAD" timeout:30.0];
-    if ([response hasPrefix:@"OK"]) {
-        return YES;
+    /* The helper verifies against kernel state and retries internally;
+     * retry once more here in case it was momentarily unreachable
+     * (e.g. mid-restart after wake). */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        NSString *response = [self sendRequest:@"LOAD" timeout:30.0];
+        if ([response hasPrefix:@"OK"]) {
+            return YES;
+        }
+        NSLog(@"HelperClient: LOAD failed (attempt %d): %@", attempt + 1, response);
+        if (attempt == 0) {
+            [NSThread sleepForTimeInterval:0.5];
+        }
     }
-
-    NSLog(@"HelperClient: LOAD failed: %@", response);
     return NO;
 }
 
 + (BOOL) unloadModuleAtPath:(NSString *) kextPath {
 
-    NSString *response = [self sendRequest:@"UNLOAD" timeout:30.0];
-    if ([response hasPrefix:@"OK"]) {
-        return YES;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        NSString *response = [self sendRequest:@"UNLOAD" timeout:30.0];
+        if ([response hasPrefix:@"OK"]) {
+            return YES;
+        }
+        NSLog(@"HelperClient: UNLOAD failed (attempt %d): %@", attempt + 1, response);
+        if (attempt == 0) {
+            [NSThread sleepForTimeInterval:0.5];
+        }
     }
-
-    NSLog(@"HelperClient: UNLOAD failed: %@", response);
     return NO;
 }
 

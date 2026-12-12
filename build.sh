@@ -29,7 +29,7 @@ echo "==> Compiling privileged helper"
 clang -O2 -Wall -Wextra -Wno-unused-parameter \
       -arch x86_64 -arch arm64 \
       -mmacosx-version-min=10.13 \
-      -framework CoreFoundation \
+      -framework CoreFoundation -framework IOKit \
       -o "$BUILD_DIR/$HELPER_NAME" Helper/tbswitcher-helper.c
 codesign --force --sign - "$BUILD_DIR/$HELPER_NAME"
 

@@ -704,9 +704,9 @@ void sample(bool isOne) {
 
 - (IBAction) exitItemEvent:(id)sender {
     
-    // Re-enable Turbo Boost before exit app
+    // Re-enable Turbo Boost before exit app (no modal alert while quitting)
     if ([SystemCommands isModuleLoaded]) {
-        [self enableTurboBoost];
+        [self enableTurboBoostShowingErrors:NO];
     }
     [[NSApplication sharedApplication] terminate:self];
     
@@ -715,20 +715,66 @@ void sample(bool isOne) {
 
 // Loads the kernel module disabling turbo boost feature
 - (void) disableTurboBoost {
-    
+    [self disableTurboBoostShowingErrors:YES];
+}
+
+- (void) disableTurboBoostShowingErrors:(BOOL) showErrors {
+
     [self refreshAuthRef];
-    
-    [SystemCommands loadModuleWithAuthRef:authorizationRef];
-    
+
+    if ([SystemCommands loadModuleWithAuthRef:authorizationRef]) {
+        return;
+    }
+
+    // One retry: a toggle right after wake/a previous toggle can hit a
+    // momentarily busy kernel. The old code discarded the result, so a
+    // failed switch looked exactly like a successful one until the
+    // status was re-read seconds later.
+    [NSThread sleepForTimeInterval:0.5];
+    if ([SystemCommands loadModuleWithAuthRef:authorizationRef]) {
+        return;
+    }
+
+    NSLog(@"TBS: failed to DISABLE Turbo Boost");
+    if (showErrors && ![SystemCommands isModuleLoaded]) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setMessageText:@"Could not disable Turbo Boost"];
+        [alert setInformativeText:@"The kernel module could not be loaded. Please try again; if it keeps failing, reinstall the helper (the app will ask for your password once) and check /var/log/com.github.tbswitcher.helper.log."];
+        [alert setAlertStyle:NSWarningAlertStyle];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
 }
 
 // Unloads the kernel module enabling turbo boost feature
 - (void) enableTurboBoost {
-    
+    [self enableTurboBoostShowingErrors:YES];
+}
+
+- (void) enableTurboBoostShowingErrors:(BOOL) showErrors {
+
     [self refreshAuthRef];
-    
-    [SystemCommands unLoadModuleWithAuthRef:authorizationRef];
-    
+
+    if ([SystemCommands unLoadModuleWithAuthRef:authorizationRef]) {
+        return;
+    }
+
+    // Retry once - this is the "won't turn back on" path; it used to fail
+    // silently with no feedback and Turbo Boost stayed off.
+    [NSThread sleepForTimeInterval:0.5];
+    if ([SystemCommands unLoadModuleWithAuthRef:authorizationRef]) {
+        return;
+    }
+
+    NSLog(@"TBS: failed to ENABLE Turbo Boost");
+    if (showErrors && [SystemCommands isModuleLoaded]) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setMessageText:@"Could not re-enable Turbo Boost"];
+        [alert setInformativeText:@"The kernel module could not be unloaded, so Turbo Boost is still off. Please try again; if it keeps failing, reinstall the helper (the app will ask for your password once) and check /var/log/com.github.tbswitcher.helper.log."];
+        [alert setAlertStyle:NSWarningAlertStyle];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
 }
 
 // Method to check for updates

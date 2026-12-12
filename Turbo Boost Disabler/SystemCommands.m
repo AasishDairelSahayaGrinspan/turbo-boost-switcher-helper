@@ -25,6 +25,7 @@
 #import "SystemCommands.h"
 #import "HelperClient.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -212,15 +213,56 @@ kern_return_t SMCReadKey2(UInt32Char_t key, SMCVal_t *val,io_connect_t conn)
 }
 
 
+/* Open the SMC connection once and reuse it: sensor polling runs every
+ * few seconds for the app's whole uptime, and opening/closing a Mach
+ * connection per read is needless churn (and a failed open left callers
+ * reading through a stale/zero connection). */
+static BOOL SMCEnsureOpen(void)
+{
+    static BOOL smcOpen = NO;
+    @synchronized ([SystemCommands class]) {
+        if (!smcOpen) {
+            smcOpen = (SMCOpen(&conn) == kIOReturnSuccess);
+        }
+    }
+    return smcOpen;
+}
+
 double SMCGetTemperature()
 {
-    float c_temp;
+    float c_temp = 0;
     if (allSensors == nil) {
-        allSensors = [[NSArray alloc] initWithObjects:@"TC0D",@"TCAH",@"TC0F",@"TC0H",@"TCBH",@"TC0P",nil];
+        /* TC0F is the package/heatsink sensor present on MacBookPro16,1
+         * (i7-9750H); TC0D/TCA* exist on older models. TC0C is the
+         * classic die sensor on many others. */
+        allSensors = [[NSArray alloc] initWithObjects:@"TC0F",@"TC0C",@"TC0D",@"TCAH",@"TC0H",@"TCBH",@"TC0P",nil];
     }
-    
+
     SMCVal_t val;
-    
+
+    /* Preferred on the 9750H (MacBookPro16,1): per-core sensors
+     * TC1C..TC6C. Their average is the CPU package temperature and,
+     * unlike the single legacy sensor, is present on this hardware.
+     * Sensors reporting the -127 sentinel / out-of-range values are
+     * ignored. */
+    double coreSum = 0;
+    int coreCount = 0;
+    for (int core = 1; core <= 9; core++) {
+        char key[5];
+        snprintf(key, sizeof(key), "TC%dC", core);
+        if (SMCReadKey2(key, &val, conn) == kIOReturnSuccess
+            && strcmp(val.dataType, DATATYPE_SP78) == 0) {
+            double t = ((val.bytes[0] * 256 + val.bytes[1]) >> 2) / 64.0;
+            if (t >= 20.0 && t <= 120.0) {
+                coreSum += t;
+                coreCount++;
+            }
+        }
+    }
+    if (coreCount >= 2) {
+        return coreSum / coreCount;
+    }
+
     if (currentSensor != nil) {
         SMCReadKey2((char*)[currentSensor UTF8String], &val,conn);
         c_temp= ((val.bytes[0] * 256 + val.bytes[1]) >> 2)/64;
@@ -228,7 +270,7 @@ double SMCGetTemperature()
             return c_temp;
         }
     }
-    
+
     for (NSString *sensor in allSensors) {
         SMCReadKey2((char*)[sensor UTF8String], &val,conn);
         c_temp= ((val.bytes[0] * 256 + val.bytes[1]) >> 2)/64;
@@ -238,7 +280,7 @@ double SMCGetTemperature()
         }
     }
 
-    
+
 	return c_temp;
 }
 
@@ -271,28 +313,42 @@ int SMCGetFanSpeed(char *key)
 // New method to run task as root. Authref stored on appdelegate, created once and reused each time this
 // method is called
 + (BOOL) runTaskAsAdmin:(NSString *) path withAuthRef:(AuthorizationRef) authRef andArgs:(NSArray *) args {
-    
+
     FILE *myCommunicationsPipe = NULL;
-    
+
     int count = (int)[args count];
-    
+
     char *myArguments[count+1];
-    
+
     for (int i=0; i<[args count]; i++) {
         myArguments[i] = (char *)[(NSString *)[args objectAtIndex:i] UTF8String];
     }
     myArguments[count] = NULL;
-    
+
     OSStatus resultStatus = AuthorizationExecuteWithPrivileges (authRef,
                                                    [path UTF8String], kAuthorizationFlagDefaults, myArguments,
                                                    &myCommunicationsPipe);
-    int status;
-    wait(&status);
-    
-    if (resultStatus != errAuthorizationSuccess)
-        NSLog(@"Error: %d", resultStatus);
-    
-    return YES;
+    if (resultStatus != errAuthorizationSuccess) {
+        NSLog(@"runTaskAsAdmin %@ failed to start: %d", path, (int)resultStatus);
+        return NO;
+    }
+
+    /* Drain the pipe before wait()ing: waiting first deadlocks when the
+     * child fills the pipe buffer, and always returning YES made every
+     * caller report success for a command that never ran. */
+    if (myCommunicationsPipe != NULL) {
+        char buf[512];
+        while (fread(buf, 1, sizeof(buf), myCommunicationsPipe) > 0) { /* drain */ }
+        fclose(myCommunicationsPipe);
+    }
+
+    int status = 0;
+    while (wait(&status) < 0 && errno == EINTR) { /* retry */ }
+
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status) == 0;
+    }
+    return NO;
 }
 
 
@@ -348,33 +404,14 @@ int SMCGetFanSpeed(char *key)
 }
 
 + (BOOL) is32bits {
-    
-    NSString *osVersion = [SystemCommands getOSVersion];
-    if ([osVersion rangeOfString:@"10.10"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.11"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.12"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.13"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.14"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.15"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.16"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"10.17"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"11"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"12"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else if ([osVersion rangeOfString:@"13"].location != NSNotFound) {
-        return [SystemCommands is32bitsNewOS];
-    } else {
-        return [SystemCommands is32bitsOldOS];
-    }
+
+    /* The old version sniffing matched "10.10".."13" substrings and fell
+     * through to an AppleScript `uname -m` on everything else - i.e. on
+     * macOS 14/15 (this fork's target, e.g. a 2019 MacBook Pro on
+     * Sequoia) whether we picked the 64-bit kext depended on AppleScript
+     * succeeding. `uname -m` via NSTask works on every version; on any
+     * 64-bit-capable macOS (10.7+) the answer is x86_64/NO. */
+    return [SystemCommands is32bitsNewOS];
 }
 
 + (BOOL) isModuleLoaded {
@@ -385,8 +422,9 @@ int SMCGetFanSpeed(char *key)
     CFArrayRef arrayRef = (__bridge CFArrayRef)arrayTmp;
  
     CFDictionaryRef kextsFound = KextManagerCopyLoadedKextInfo(arrayRef, NULL);
-    long count = CFDictionaryGetCount(kextsFound);
-    
+    /* CFDictionaryGetCount(NULL) is not safe to call before the check. */
+    long count = kextsFound ? (long)CFDictionaryGetCount(kextsFound) : 0;
+
     if (kextsFound) {
         CFRelease(kextsFound);
     }
@@ -503,24 +541,52 @@ int SMCGetFanSpeed(char *key)
 
 // Get the module path depending on arch
 + (NSString *) getModulePath:(BOOL) is32bits {
-    
-    // Preferred: kexts shipped inside the app bundle (self contained build).
+
+    NSString *kextName = is32bits ? @"DisableTurboBoost.32bits.kext"
+                                  : @"DisableTurboBoost.64bits.kext";
     NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSString *bundlePathValue = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"tbswitcher_resources"];
-    
-    if (![fileManager fileExistsAtPath:bundlePathValue]) {
-        // Classic layout: tbswitcher_resources next to the .app
-        bundlePathValue = [[[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"tbswitcher_resources"];
+
+    /* Candidate resource folders, in preference order. Every copy of the
+     * app (installed, build/, dist/) must resolve to the SAME kext, or a
+     * copy launched from build/dist re-pins the helper to its own folder
+     * and the installed copy then sees a path mismatch, tries to
+     * reinstall the helper (password prompt) mid-toggle and gives up.
+     *
+     * 1. The path the running helper is pinned to (canonical install).
+     * 2. Inside the bundle (self-contained build).
+     * 3. Next to the .app (classic layout).
+     * 4. /Applications (the layout this Mac has used since the helper
+     *    was first installed), so a bare .app dropped in /Applications
+     *    keeps working. */
+    NSMutableArray *candidates = [NSMutableArray array];
+
+    NSString *installedPath = [HelperClient installedKextPath];
+    if (installedPath != nil) {
+        [candidates addObject:[installedPath stringByDeletingLastPathComponent]];
     }
-    
-    // Load path depending on architecture
-    NSString *finalPath = [bundlePathValue stringByAppendingPathComponent:@"DisableTurboBoost.64bits.kext"];
-    
-    if (is32bits) {
-        finalPath = [bundlePathValue stringByAppendingPathComponent:@"DisableTurboBoost.32bits.kext"];
+    [candidates addObject:[[[NSBundle mainBundle] resourcePath]
+                           stringByAppendingPathComponent:@"tbswitcher_resources"]];
+    [candidates addObject:[[[[[NSBundle mainBundle] bundlePath]
+                             stringByDeletingLastPathComponent]
+                            stringByAppendingPathComponent:@"tbswitcher_resources"] copy]];
+    [candidates addObject:@"/Applications/tbswitcher_resources"];
+
+    NSString *resourcesDir = nil;
+    for (NSString *candidate in candidates) {
+        NSString *kextPath = [candidate stringByAppendingPathComponent:kextName];
+        if ([fileManager fileExistsAtPath:kextPath]) {
+            resourcesDir = candidate;
+            break;
+        }
+        if (resourcesDir == nil && [candidate isEqualToString:[candidates objectAtIndex:0]]) {
+            resourcesDir = candidate; /* fallback: first candidate */
+        }
     }
-    
-    return finalPath;
+    if (resourcesDir == nil) {
+        resourcesDir = [candidates objectAtIndex:0];
+    }
+
+    return [resourcesDir stringByAppendingPathComponent:kextName];
 }
 
 // Path of the kext matching the current architecture
@@ -529,106 +595,129 @@ int SMCGetFanSpeed(char *key)
 }
 
 + (BOOL) loadModuleWithAuthRef:(AuthorizationRef) authRef {
-    
+
     BOOL is32bits = [self is32bits];
     NSString *modulePath = [self getModulePath:is32bits];
 
-    // Fast path: the privileged helper does the work without any dialog.
-    if ([HelperClient isInstalledAndCurrentForKext:modulePath]) {
+    /* Fast path: any responding helper can do the work - LOAD loads the
+     * kext the helper is pinned to, which is the same DisableTurboBoost
+     * kext this app would load. Reinstalling (the only password prompt)
+     * is an upgrade path, never a prerequisite for toggling: the old
+     * code demanded version+path to match exactly, and on any mismatch
+     * or slow PING it went to install, and when that prompt was
+     * cancelled/failed returned NO - the toggle silently did nothing
+     * and Turbo Boost stayed in its previous state. */
+    BOOL helperResponding = [HelperClient isHelperResponding];
+    if (helperResponding && [HelperClient isInstalledAndCurrentForKext:modulePath]) {
         return [HelperClient loadModuleAtPath:modulePath];
     }
 
-    // First run (or the app was moved): install the helper once. This is the
-    // single authorization prompt the app will ever show.
     if ([HelperClient hasPayload]) {
-        if ([HelperClient installWithAuthRef:authRef kextPath:modulePath]) {
-            return [HelperClient loadModuleAtPath:modulePath];
+        BOOL installed = [HelperClient installWithAuthRef:authRef kextPath:modulePath];
+        if (installed && [HelperClient loadModuleAtPath:modulePath]) {
+            return YES;
         }
-        // Cancelled or failed: do not ask a second time.
-        return NO;
+        if (helperResponding) {
+            /* Reinstall cancelled/failed: the old helper is still there,
+             * use it rather than abandoning the toggle. */
+            if ([HelperClient loadModuleAtPath:modulePath]) {
+                return YES;
+            }
+        } else if (!installed) {
+            return NO;
+        }
+    } else if (helperResponding) {
+        if ([HelperClient loadModuleAtPath:modulePath]) {
+            return YES;
+        }
     }
 
-    // Plain build without the helper payload: keep the original behaviour.
+    // Plain build without the helper payload: original behaviour, but
+    // only reached when no helper could do the job.
     return [self loadModuleWithPath:modulePath andAuthRef:authRef];
 }
 
 
 + (BOOL) unLoadModuleWithAuthRef:(AuthorizationRef) authRef {
-    
+
     BOOL is32bits = [self is32bits];
     NSString *modulePath = [self getModulePath:is32bits];
 
-    if ([HelperClient isInstalledAndCurrentForKext:modulePath]) {
-        return [HelperClient unloadModuleAtPath:modulePath];
+    /* UNLOAD works by bundle id in the helper and does not depend on the
+     * kext path at all, so any responding helper can re-enable Turbo
+     * Boost - even an older one, and even if this app copy resolves its
+     * kext path differently. Never gate this on a path/version match. */
+    if ([HelperClient isHelperResponding]) {
+        if ([HelperClient unloadModuleAtPath:modulePath]) {
+            return YES;
+        }
     }
 
     if ([HelperClient hasPayload]) {
         if ([HelperClient installWithAuthRef:authRef kextPath:modulePath]) {
             return [HelperClient unloadModuleAtPath:modulePath];
         }
-        return NO;
     }
 
     return [self unloadModuleWithPath:modulePath andAuthRef:authRef];
 }
 
 + (BOOL) loadModuleWithPath:(NSString *) pathToModule andAuthRef:(AuthorizationRef) authRef {
-   
-    NSString * processErrorDescription = nil;
-    
-    // sudo chown -R root:wheel %pathToModule; sudo kextutil -v %pathToModule
-    
-    [self runTaskAsAdmin:@"/usr/sbin/chown" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-R", @"root:wheel",[NSString stringWithFormat:@"%@", pathToModule], nil]];
-    
-    [self runTaskAsAdmin:@"/usr/bin/kextutil" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-v", [NSString stringWithFormat:@"%@", pathToModule], nil]];
-    
-    if (processErrorDescription != nil) {
-        NSLog(@"Error loading module: %@", processErrorDescription);
-    }
-    return YES;
 
+    // sudo chown -R root:wheel %pathToModule; sudo kextutil -v %pathToModule
+    // Report the real result (kernel state), not unconditional YES: the
+    // toggle UI relies on this to tell the user when switching failed.
+
+    BOOL chownOk = [self runTaskAsAdmin:@"/usr/sbin/chown" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-R", @"root:wheel",[NSString stringWithFormat:@"%@", pathToModule], nil]];
+    if (!chownOk) {
+        NSLog(@"Error loading module: chown failed for %@", pathToModule);
+        return [self isModuleLoaded];
+    }
+
+    BOOL loadOk = [self runTaskAsAdmin:@"/usr/bin/kextutil" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-v", [NSString stringWithFormat:@"%@", pathToModule], nil]];
+    if (!loadOk) {
+        NSLog(@"Error loading module: kextutil failed for %@", pathToModule);
+    }
+    return [self isModuleLoaded];
 }
 
 + (BOOL) unloadModuleWithPath:(NSString *) pathToModule andAuthRef:(AuthorizationRef) authRef {
-    
-    NSString * processErrorDescription = nil;
-    
-    // sudo kextunload -v path
-    [self runTaskAsAdmin:@"/sbin/kextunload" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-v",[NSString stringWithFormat:@"%@", pathToModule], nil]];
-    
-    if (processErrorDescription != nil) {
-        NSLog(@"Error unloading module: %@", processErrorDescription);
+
+    // sudo kextunload -b <bundle id> (path-independent), path as fallback
+    BOOL ok = [self runTaskAsAdmin:@"/sbin/kextunload" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-v", @"-b", @"com.rugarciap.DisableTurboBoost", nil]];
+    if (!ok || [self isModuleLoaded]) {
+        ok = [self runTaskAsAdmin:@"/sbin/kextunload" withAuthRef:authRef andArgs:[NSArray arrayWithObjects:@"-v",[NSString stringWithFormat:@"%@", pathToModule], nil]];
     }
-    
-    return YES;
+    if (!ok) {
+        NSLog(@"Error unloading module: kextunload failed");
+    }
+    return ![self isModuleLoaded];
 }
 
 + (float) readCurrentCpuTemp {
-    SMCOpen(&conn);
-    
-    float temp = 0;
-
-    temp = SMCGetTemperature();
-    
-    SMCClose(conn);
-    
-    return temp;
+    if (!SMCEnsureOpen()) {
+        return 0;
+    }
+    return SMCGetTemperature();
 }
 
 + (int) readCurrentFanSpeed {
-    SMCOpen(&conn);
-    
-    int fanSpeed = SMCGetFanSpeed(SMC_KEY_FAN0_RPM_CUR);
-    
-    if (fanSpeed < 1) {
-        fanSpeed = SMCGetFanSpeed(SMC_KEY_FAN1_RPM_CUR);
+    if (!SMCEnsureOpen()) {
+        return -1;
     }
-    
+
+    /* MacBookPro16,1 has two fans (F0Ac/F1Ac, "flt " on this model);
+     * SMCGetFanSpeed already handles both fpe2 and flt. Report the
+     * higher of the two rather than fan 0 alone: the second fan is the
+     * one that spins up under sustained 9750H load on many units. */
+    int fan0 = SMCGetFanSpeed(SMC_KEY_FAN0_RPM_CUR);
+    int fan1 = SMCGetFanSpeed(SMC_KEY_FAN1_RPM_CUR);
+    int fanSpeed = MAX(fan0, fan1);
+
     if (fanSpeed < 1) {
         fanSpeed = -1;
     }
-    
-    SMCClose(conn);
+
     return fanSpeed;
 }
 
@@ -681,7 +770,7 @@ int SMCGetFanSpeed(char *key)
         
         if (startRange.location != NSNotFound && endRange.location != NSNotFound) {
             
-            NSRange finalRange = NSMakeRange(startRange.location+1, endRange.location - startRange.location);
+            NSRange finalRange = NSMakeRange(startRange.location+1, endRange.location - startRange.location - 1);
             
             NSString *substr = [dataAsStr substringWithRange:finalRange];
 

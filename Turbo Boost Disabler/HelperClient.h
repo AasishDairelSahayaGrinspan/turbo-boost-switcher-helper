@@ -14,13 +14,22 @@
 
 // Must match HELPER_VERSION in Helper/tbswitcher-helper.c. When it changes,
 // an older helper is reinstalled by the app.
-#define TBS_HELPER_VERSION "1.0"
+#define TBS_HELPER_VERSION "1.1"
 
 @interface HelperClient : NSObject
+
+// YES when any helper answers PING on the socket (any version/path). A
+// busy helper (powermetrics running) must not look like "not installed":
+// callers used to fall into a reinstall/password prompt on a PING timeout
+// and then silently abandon the toggle.
++ (BOOL) isHelperResponding;
 
 // YES when a helper of the expected version, pointing at this exact kext,
 // is running and answering on its socket.
 + (BOOL) isInstalledAndCurrentForKext:(NSString *) kextPath;
+
+// Kext path the running helper is pinned to, or nil when it is not running.
++ (NSString *) installedKextPath;
 
 // YES when the helper binary and the installer script are inside this bundle.
 + (BOOL) hasPayload;
