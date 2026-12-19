@@ -103,6 +103,7 @@
     HotKeysWindowController *hotKeysWindowController;
     
     BOOL isTurboBoostEnabled;
+    BOOL turboBoostToggleInProgress;
     
     // Sensors Status View
     IBOutlet NSView *sensorsView;

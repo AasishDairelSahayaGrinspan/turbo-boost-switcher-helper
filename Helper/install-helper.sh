@@ -14,29 +14,41 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
 HELPER_SRC="$1"
-KEXT_PATH="$2"
+KEXT_SOURCE="$2"
 
 LABEL="com.github.tbswitcher.helper"
 DEST="/Library/PrivilegedHelperTools/$LABEL"
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
 SOCK="/var/run/$LABEL.sock"
 LOG="/var/log/$LABEL.log"
+KEXT_DIR="/Library/Application Support/Turbo Boost Switcher"
 
 if [ ! -x "$HELPER_SRC" ]; then
     echo "helper binary not executable: $HELPER_SRC" >&2
     exit 1
 fi
 
-if [ ! -d "$KEXT_PATH" ]; then
-    echo "kext not found: $KEXT_PATH" >&2
+if [ ! -d "$KEXT_SOURCE" ]; then
+    echo "kext not found: $KEXT_SOURCE" >&2
     exit 1
 fi
+
+KEXT_DEST="$KEXT_DIR/$(basename "$KEXT_SOURCE")"
 
 mkdir -p /Library/PrivilegedHelperTools
 install -m 0755 -o root -g wheel "$HELPER_SRC" "$DEST"
 
-# kextutil refuses to load a kext that is not owned by root:wheel
-chown -R root:wheel "$KEXT_PATH"
+# The daemon runs as root and accepts requests from the console user. Never
+# point it at a kext inside a user-writable app/resource directory: a user
+# could replace that bundle and make the daemon load it as root. Keep the
+# installed copy in a root-owned, non-writable location instead.
+mkdir -p "$KEXT_DIR"
+rm -rf "$KEXT_DEST"
+/usr/bin/ditto "$KEXT_SOURCE" "$KEXT_DEST"
+chown -R root:wheel "$KEXT_DEST"
+chmod -R go-w "$KEXT_DEST"
+chown root:wheel "$KEXT_DIR"
+chmod 0755 "$KEXT_DIR"
 
 # Replace any previous instance of the daemon
 launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
@@ -55,7 +67,7 @@ cat > "$PLIST" <<EOF
 	<key>ProgramArguments</key>
 	<array>
 		<string>$DEST</string>
-		<string>$KEXT_PATH</string>
+		<string>$KEXT_DEST</string>
 		<string>$SOCK</string>
 	</array>
 	<key>RunAtLoad</key>

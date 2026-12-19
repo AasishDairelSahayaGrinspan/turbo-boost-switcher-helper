@@ -36,7 +36,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/Kext/KextManager.h>
 
-#define HELPER_VERSION "1.1"
+#define HELPER_VERSION "1.2"
 #define KEXT_IDENTIFIER "com.rugarciap.DisableTurboBoost"
 #define MAX_REQUEST 64
 #define MAX_OUTPUT 65536
@@ -120,7 +120,21 @@ static int kext_is_valid(const char *path) {
     if (len < 5 || strcmp(resolved + len - 5, ".kext") != 0) return 0;
 
     struct stat st;
-    if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (stat(resolved, &st) != 0 || !S_ISDIR(st.st_mode)
+        || st.st_uid != 0 || st.st_gid != 0
+        || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) return 0;
+
+    /* The parent controls whether the bundle itself can be replaced. */
+    char parent[PATH_MAX];
+    snprintf(parent, sizeof(parent), "%s", resolved);
+    char *slash = strrchr(parent, '/');
+    if (!slash) return 0;
+    if (slash == parent) slash[1] = '\0';
+    else *slash = '\0';
+    struct stat parent_st;
+    if (stat(parent, &parent_st) != 0 || !S_ISDIR(parent_st.st_mode)
+        || parent_st.st_uid != 0 || parent_st.st_gid != 0
+        || (parent_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) return 0;
 
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(
         NULL, (const UInt8 *)resolved, (CFIndex)len, true);
@@ -214,23 +228,17 @@ static int do_load(char *out, size_t out_size) {
         return 0;
     }
 
+    /* install-helper.sh stores the extension in a root-owned directory and
+     * establishes ownership when it installs/replaces the pinned bundle.
+     * Recursively chowning it on every toggle made the common path slow. */
     char buf[MAX_OUTPUT] = {0};
-    char *chown_argv[] = {"/usr/sbin/chown", "-R", "root:wheel",
-                          (char *)g_kext_path, NULL};
-    int status = run_command(chown_argv, buf, sizeof(buf));
-    if (status != 0) {
-        single_line(buf);
-        snprintf(out, out_size, "ERR\t2\tchown failed: %s", buf);
-        log_line("LOAD chown failed: %s", buf);
-        return -1;
-    }
 
     /* kextutil can transiently fail (kernel busy right after wake, kext
      * still unloading, ...). Retry, and verify against kernel state. */
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         memset(buf, 0, sizeof(buf));
-        char *load_argv[] = {"/usr/bin/kextutil", "-v", (char *)g_kext_path, NULL};
-        status = run_command(load_argv, buf, sizeof(buf));
+        char *load_argv[] = {"/usr/bin/kextutil", (char *)g_kext_path, NULL};
+        run_command(load_argv, buf, sizeof(buf));
         if (kext_is_loaded()) {
             snprintf(out, out_size, "OK");
             log_line("kext loaded");
@@ -258,7 +266,7 @@ static int do_unload(char *out, size_t out_size) {
     char buf[MAX_OUTPUT] = {0};
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         memset(buf, 0, sizeof(buf));
-        char *by_id_argv[] = {"/sbin/kextunload", "-v", "-b", KEXT_IDENTIFIER, NULL};
+        char *by_id_argv[] = {"/sbin/kextunload", "-b", KEXT_IDENTIFIER, NULL};
         int status = run_command(by_id_argv, buf, sizeof(buf));
         if (!kext_is_loaded()) {
             snprintf(out, out_size, "OK");
@@ -268,7 +276,7 @@ static int do_unload(char *out, size_t out_size) {
         if (status != 0 && attempt == 0) {
             /* Fall back to unload-by-path for very old OS behaviour. */
             memset(buf, 0, sizeof(buf));
-            char *by_path_argv[] = {"/sbin/kextunload", "-v",
+            char *by_path_argv[] = {"/sbin/kextunload",
                                     (char *)g_kext_path, NULL};
             run_command(by_path_argv, buf, sizeof(buf));
             if (!kext_is_loaded()) {

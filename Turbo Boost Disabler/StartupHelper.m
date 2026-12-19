@@ -32,8 +32,14 @@
     NSString * appPath = [[NSBundle mainBundle] bundlePath];
 	CFURLRef url = (__bridge CFURLRef)[NSURL fileURLWithPath:appPath];
     LSSharedFileListRef loginItems = LSSharedFileListCreate(NULL, kLSSharedFileListSessionLoginItems, NULL);
+    if (loginItems == NULL) {
+        return NO;
+    }
+
     UInt32 seedValue;
-    NSArray  *loginItemsArray = (__bridge NSArray *)LSSharedFileListCopySnapshot(loginItems, &seedValue);
+    CFArrayRef snapshot = LSSharedFileListCopySnapshot(loginItems, &seedValue);
+    NSArray *loginItemsArray = CFBridgingRelease(snapshot);
+    BOOL found = NO;
     
     for (id itemObject in loginItemsArray) {
         LSSharedFileListItemRef item = (__bridge LSSharedFileListItemRef) itemObject;
@@ -41,14 +47,17 @@
         CFURLRef currentItemURL = NULL;
         LSSharedFileListItemResolve(item, resolutionFlags, &currentItemURL, NULL);
         if (currentItemURL && CFEqual(currentItemURL, url)) {
-            CFRelease(currentItemURL);
-            return YES;
+            found = YES;
         }
         if (currentItemURL)
             CFRelease(currentItemURL);
+        if (found) {
+            break;
+        }
     }
-    
-    return NO;
+
+    CFRelease(loginItems);
+    return found;
     
 }
 
@@ -70,6 +79,9 @@
     NSString * appPath = [[NSBundle mainBundle] bundlePath];
 	CFURLRef url = (__bridge CFURLRef)[NSURL fileURLWithPath:appPath];
     LSSharedFileListRef loginItems = LSSharedFileListCreate(NULL, kLSSharedFileListSessionLoginItems, NULL);
+    if (loginItems == NULL) {
+        return;
+    }
     
     if (isOpenAtLogin) {
     
@@ -86,21 +98,23 @@
         
         if (loginItems) {
             UInt32 seedValue;
-            NSArray  *loginItemsArray = (__bridge NSArray *)LSSharedFileListCopySnapshot(loginItems, &seedValue);
+            CFArrayRef snapshot = LSSharedFileListCopySnapshot(loginItems, &seedValue);
+            NSArray *loginItemsArray = CFBridgingRelease(snapshot);
             for(int i=0; i< [loginItemsArray count]; i++){
                 LSSharedFileListItemRef itemRef = (__bridge LSSharedFileListItemRef)[loginItemsArray
                                                                             objectAtIndex:i];
-                //Resolve the item with URL
-                if (LSSharedFileListItemResolve(itemRef, 0, (CFURLRef*) &url, NULL) == noErr) {
-                    NSString * urlPath = [(__bridge NSURL*)url path];
-                    if ([urlPath compare:appPath] == NSOrderedSame){
-                        LSSharedFileListItemRemove(loginItems,itemRef);
-                    }
+                CFURLRef itemURL = NULL;
+                OSStatus status = LSSharedFileListItemResolve(itemRef, 0, &itemURL, NULL);
+                if (status == noErr && itemURL && CFEqual(itemURL, url)) {
+                    LSSharedFileListItemRemove(loginItems,itemRef);
+                }
+                if (itemURL) {
+                    CFRelease(itemURL);
                 }
             }
         }
     }
-    
+
 	CFRelease(loginItems);
 }
 

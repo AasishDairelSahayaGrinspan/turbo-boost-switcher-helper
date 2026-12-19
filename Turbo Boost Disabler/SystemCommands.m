@@ -539,36 +539,20 @@ int SMCGetFanSpeed(char *key)
     
 }
 
-// Get the module path depending on arch
-+ (NSString *) getModulePath:(BOOL) is32bits {
+// Find the app-provided extension used as the source during installation.
++ (NSString *) getBundledModulePath:(BOOL) is32bits {
 
     NSString *kextName = is32bits ? @"DisableTurboBoost.32bits.kext"
                                   : @"DisableTurboBoost.64bits.kext";
     NSFileManager *fileManager = [NSFileManager defaultManager];
 
-    /* Candidate resource folders, in preference order. Every copy of the
-     * app (installed, build/, dist/) must resolve to the SAME kext, or a
-     * copy launched from build/dist re-pins the helper to its own folder
-     * and the installed copy then sees a path mismatch, tries to
-     * reinstall the helper (password prompt) mid-toggle and gives up.
-     *
-     * 1. The path the running helper is pinned to (canonical install).
-     * 2. Inside the bundle (self-contained build).
-     * 3. Next to the .app (classic layout).
-     * 4. /Applications (the layout this Mac has used since the helper
-     *    was first installed), so a bare .app dropped in /Applications
-     *    keeps working. */
+    /* Keep the source separate from the root-owned copy used by launchd. */
     NSMutableArray *candidates = [NSMutableArray array];
-
-    NSString *installedPath = [HelperClient installedKextPath];
-    if (installedPath != nil) {
-        [candidates addObject:[installedPath stringByDeletingLastPathComponent]];
-    }
     [candidates addObject:[[[NSBundle mainBundle] resourcePath]
                            stringByAppendingPathComponent:@"tbswitcher_resources"]];
-    [candidates addObject:[[[[[NSBundle mainBundle] bundlePath]
-                             stringByDeletingLastPathComponent]
-                            stringByAppendingPathComponent:@"tbswitcher_resources"] copy]];
+    NSString *appParent = [[[NSBundle mainBundle] bundlePath]
+                           stringByDeletingLastPathComponent];
+    [candidates addObject:[appParent stringByAppendingPathComponent:@"tbswitcher_resources"]];
     [candidates addObject:@"/Applications/tbswitcher_resources"];
 
     NSString *resourcesDir = nil;
@@ -589,6 +573,13 @@ int SMCGetFanSpeed(char *key)
     return [resourcesDir stringByAppendingPathComponent:kextName];
 }
 
+// Return launchd's installed copy when the helper is active, otherwise the
+// app-provided source bundle.
++ (NSString *) getModulePath:(BOOL) is32bits {
+    NSString *installedPath = [HelperClient installedKextPath];
+    return installedPath != nil ? installedPath : [self getBundledModulePath:is32bits];
+}
+
 // Path of the kext matching the current architecture
 + (NSString *) modulePath {
     return [self getModulePath:[self is32bits]];
@@ -597,7 +588,7 @@ int SMCGetFanSpeed(char *key)
 + (BOOL) loadModuleWithAuthRef:(AuthorizationRef) authRef {
 
     BOOL is32bits = [self is32bits];
-    NSString *modulePath = [self getModulePath:is32bits];
+    NSString *sourcePath = [self getBundledModulePath:is32bits];
 
     /* Fast path: any responding helper can do the work - LOAD loads the
      * kext the helper is pinned to, which is the same DisableTurboBoost
@@ -607,59 +598,54 @@ int SMCGetFanSpeed(char *key)
      * or slow PING it went to install, and when that prompt was
      * cancelled/failed returned NO - the toggle silently did nothing
      * and Turbo Boost stayed in its previous state. */
-    BOOL helperResponding = [HelperClient isHelperResponding];
-    if (helperResponding && [HelperClient isInstalledAndCurrentForKext:modulePath]) {
-        return [HelperClient loadModuleAtPath:modulePath];
+    NSArray *helperStatus = [HelperClient pingComponents];
+    BOOL helperResponding = [helperStatus count] == 3;
+    NSString *installedPath = helperResponding ? [helperStatus objectAtIndex:2] : nil;
+    if (helperResponding
+        && [HelperClient isInstalledAndCurrentForKext:sourcePath helperStatus:helperStatus]) {
+        return [HelperClient loadModuleAtPath:installedPath];
     }
 
     if ([HelperClient hasPayload]) {
-        BOOL installed = [HelperClient installWithAuthRef:authRef kextPath:modulePath];
-        if (installed && [HelperClient loadModuleAtPath:modulePath]) {
-            return YES;
-        }
-        if (helperResponding) {
-            /* Reinstall cancelled/failed: the old helper is still there,
-             * use it rather than abandoning the toggle. */
-            if ([HelperClient loadModuleAtPath:modulePath]) {
-                return YES;
-            }
-        } else if (!installed) {
+        if (![HelperClient installWithAuthRef:authRef kextPath:sourcePath]) {
             return NO;
         }
+        return [HelperClient loadModuleAtPath:sourcePath];
     } else if (helperResponding) {
-        if ([HelperClient loadModuleAtPath:modulePath]) {
+        if ([HelperClient loadModuleAtPath:installedPath]) {
             return YES;
         }
     }
 
     // Plain build without the helper payload: original behaviour, but
     // only reached when no helper could do the job.
-    return [self loadModuleWithPath:modulePath andAuthRef:authRef];
+    return [self loadModuleWithPath:sourcePath andAuthRef:authRef];
 }
 
 
 + (BOOL) unLoadModuleWithAuthRef:(AuthorizationRef) authRef {
 
     BOOL is32bits = [self is32bits];
-    NSString *modulePath = [self getModulePath:is32bits];
+    NSString *sourcePath = [self getBundledModulePath:is32bits];
 
     /* UNLOAD works by bundle id in the helper and does not depend on the
      * kext path at all, so any responding helper can re-enable Turbo
      * Boost - even an older one, and even if this app copy resolves its
      * kext path differently. Never gate this on a path/version match. */
-    if ([HelperClient isHelperResponding]) {
-        if ([HelperClient unloadModuleAtPath:modulePath]) {
+    NSArray *helperStatus = [HelperClient pingComponents];
+    if ([helperStatus count] == 3) {
+        if ([HelperClient unloadModuleAtPath:[helperStatus objectAtIndex:2]]) {
             return YES;
         }
     }
 
     if ([HelperClient hasPayload]) {
-        if ([HelperClient installWithAuthRef:authRef kextPath:modulePath]) {
-            return [HelperClient unloadModuleAtPath:modulePath];
+        if ([HelperClient installWithAuthRef:authRef kextPath:sourcePath]) {
+            return [HelperClient unloadModuleAtPath:sourcePath];
         }
     }
 
-    return [self unloadModuleWithPath:modulePath andAuthRef:authRef];
+    return [self unloadModuleWithPath:sourcePath andAuthRef:authRef];
 }
 
 + (BOOL) loadModuleWithPath:(NSString *) pathToModule andAuthRef:(AuthorizationRef) authRef {

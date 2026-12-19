@@ -17,6 +17,12 @@
 
 static NSString * const kHelperSocketPath = @"/var/run/com.github.tbswitcher.helper.sock";
 static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
+static NSString * const kHelperKextDirectory = @"/Library/Application Support/Turbo Boost Switcher";
+
+static NSString * installedKextPathForSource(NSString *sourcePath) {
+    return [kHelperKextDirectory stringByAppendingPathComponent:
+            [sourcePath lastPathComponent]];
+}
 
 @implementation HelperClient
 
@@ -85,12 +91,12 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
      * single slow PING as "not installed" used to trigger a reinstall
      * (admin prompt) in the middle of a toggle, which then failed
      * silently and left Turbo Boost in the previous state. */
-    for (int attempt = 0; attempt < 3; attempt++) {
-        NSString *response = [self sendRequest:@"PING" timeout:3.0];
+    for (int attempt = 0; attempt < 2; attempt++) {
+        NSString *response = [self sendRequest:@"PING" timeout:1.0];
         if ([response hasPrefix:@"OK\t"]) {
             return [response componentsSeparatedByString:@"\t"];
         }
-        if (attempt < 2) {
+        if (attempt < 1) {
             [NSThread sleepForTimeInterval:0.2];
         }
     }
@@ -111,9 +117,7 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
 
 // MARK: - Installation
 
-+ (BOOL) isInstalledAndCurrentForKext:(NSString *) kextPath {
-
-    NSArray *parts = [self pingComponents];
++ (BOOL) isInstalledAndCurrentForKext:(NSString *) kextPath helperStatus:(NSArray *) parts {
     if ([parts count] != 3) {
         return NO;
     }
@@ -123,12 +127,13 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
     }
 
     NSString *installedPath = [parts objectAtIndex:2];
-    if ([installedPath isEqualToString:kextPath]) {
-        return YES;
-    }
-
+    NSString *expectedPath = installedKextPathForSource(kextPath);
     return [[installedPath stringByResolvingSymlinksInPath]
-            isEqualToString:[kextPath stringByResolvingSymlinksInPath]];
+            isEqualToString:[expectedPath stringByResolvingSymlinksInPath]];
+}
+
++ (BOOL) isInstalledAndCurrentForKext:(NSString *) kextPath {
+    return [self isInstalledAndCurrentForKext:kextPath helperStatus:[self pingComponents]];
 }
 
 + (BOOL) hasPayload {
@@ -193,7 +198,8 @@ static NSString * const kHelperLabel = @"com.github.tbswitcher.helper";
             NSArray *parts = [response componentsSeparatedByString:@"\t"];
             if ([parts count] == 3
                 && [[parts objectAtIndex:1] isEqualToString:@TBS_HELPER_VERSION]
-                && [[parts objectAtIndex:2] isEqualToString:kextPath]) {
+                && [[parts objectAtIndex:2] isEqualToString:
+                    installedKextPathForSource(kextPath)]) {
                 NSLog(@"HelperClient: helper installed and running");
                 return YES;
             }

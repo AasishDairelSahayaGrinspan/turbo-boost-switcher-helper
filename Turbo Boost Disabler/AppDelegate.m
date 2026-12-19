@@ -682,24 +682,54 @@ void sample(bool isOne) {
 
 // Enable / Disable turbo boost depending on current status
 - (void) enableDisableTurboBoost {
-    
-    // Enable or disable Turbo Boost depending on current status
-    BOOL isOn = ![SystemCommands isModuleLoaded];
-    
-    if (isOn) {
-        [self disableTurboBoost];
-    } else {
-        [self enableTurboBoost];
+
+    if (turboBoostToggleInProgress) {
+        return;
     }
-    
-    // Refresh status bar icon
-    [self updateStatus];
-    
-    [self performSelector:@selector(updateStatus) withObject:nil afterDelay:1.0];
-    [self performSelector:@selector(updateStatus) withObject:nil afterDelay:2.5];
-    
-    // It seems that on some machines 2 seconds is not enough!
-    [self performSelector:@selector(updateStatus) withObject:nil afterDelay:5.0];
+
+    // kextutil/kextunload can take a few seconds. Keep the menu-bar app
+    // responsive while the privileged helper changes kernel state.
+    turboBoostToggleInProgress = YES;
+    BOOL shouldDisableTurboBoost = ![SystemCommands isModuleLoaded];
+    [enableDisableItem setEnabled:NO];
+    [self refreshAuthRef];
+    AuthorizationRef authRef = authorizationRef;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL success = shouldDisableTurboBoost
+            ? [SystemCommands loadModuleWithAuthRef:authRef]
+            : [SystemCommands unLoadModuleWithAuthRef:authRef];
+
+        // Retry once for a transient kernel transition (for example, just
+        // after wake), keeping the retry off the main thread as well.
+        if (!success) {
+            [NSThread sleepForTimeInterval:0.5];
+            success = shouldDisableTurboBoost
+                ? [SystemCommands loadModuleWithAuthRef:authRef]
+                : [SystemCommands unLoadModuleWithAuthRef:authRef];
+        }
+
+        BOOL moduleLoaded = [SystemCommands isModuleLoaded];
+        BOOL reachedTarget = shouldDisableTurboBoost ? moduleLoaded : !moduleLoaded;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            turboBoostToggleInProgress = NO;
+            [enableDisableItem setEnabled:YES];
+            [self updateStatus];
+
+            if (!reachedTarget) {
+                NSAlert *alert = [[NSAlert alloc] init];
+                [alert setMessageText:shouldDisableTurboBoost
+                    ? @"Could not disable Turbo Boost"
+                    : @"Could not re-enable Turbo Boost"];
+                [alert setInformativeText:shouldDisableTurboBoost
+                    ? @"The kernel module could not be loaded. Please try again; if it keeps failing, reinstall the helper (the app will ask for your password once) and check /var/log/com.github.tbswitcher.helper.log."
+                    : @"The kernel module could not be unloaded, so Turbo Boost is still off. Please try again; if it keeps failing, reinstall the helper (the app will ask for your password once) and check /var/log/com.github.tbswitcher.helper.log."];
+                [alert setAlertStyle:NSWarningAlertStyle];
+                [alert addButtonWithTitle:@"OK"];
+                [alert runModal];
+            }
+        });
+    });
 }
 
 - (IBAction) exitItemEvent:(id)sender {
